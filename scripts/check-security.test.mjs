@@ -367,3 +367,47 @@ describe('V1_0_16 연습실 시간 막기 마이그레이션 규칙(U46)', () =>
     assert.doesNotMatch(v116, /(INSERT INTO|UPDATE|DELETE FROM|ALTER TABLE)\s+(public\.)?flyway_schema_history/i);
   });
 });
+
+describe('V1_0_20 팀 자료실 마이그레이션 규칙(team-materials)', () => {
+  const v120 = readFileSync(join(ROOT, 'sql/V1_0_20__performance_materials.sql'), 'utf8');
+  const code = (v120.slice(0, v120.indexOf('-- check:begin')) + v120.slice(v120.indexOf('-- check:end')))
+    .split('\n')
+    .filter((line) => !line.trim().startsWith('--'))
+    .join('\n');
+
+  it('새 테이블은 performance_materials 하나이고 RLS·정책 목록에 있다', () => {
+    const tables = [...v120.matchAll(/CREATE TABLE IF NOT EXISTS (\w+)/g)].map((m) => m[1]);
+    assert.deepEqual(tables, ['performance_materials']);
+    assert.match(v120, /new_tables CONSTANT text\[\] := ARRAY\['performance_materials'\]/);
+    assert.match(v120, /CREATE POLICY sam_app_all ON public\.%I/);
+  });
+
+  it('작품이 지워지면 자료도 지워지고 살아 있는 자료 순서 인덱스가 있다', () => {
+    assert.match(code, /performance_id\s+UUID\s+NOT NULL REFERENCES performances \(id\) ON DELETE CASCADE/);
+    assert.match(
+      code,
+      /CREATE INDEX IF NOT EXISTS idx_performance_materials_performance_id_sort_order\s+ON performance_materials \(performance_id, sort_order\) WHERE deleted_at IS NULL;/
+    );
+  });
+
+  it('종류 5종·이름 1~100자·주소 https 2000자 이하를 CHECK 로 막고 DB enum 을 쓰지 않는다(AC-3)', () => {
+    assert.match(code, /CHECK \(kind IN \('SCRIPT', 'SCORE', 'MR', 'AR', 'OTHER'\)\)/);
+    assert.match(code, /CHECK \(char_length\(btrim\(title\)\) BETWEEN 1 AND 100\)/);
+    assert.match(code, /CHECK \(url LIKE 'https:\/\/%' AND char_length\(url\) <= 2000\)/);
+    assert.doesNotMatch(code, /CREATE TYPE/i);
+  });
+
+  it('updated_at 트리거는 기존 set_updated_at 을 쓰고 새 함수를 만들지 않는다', () => {
+    assert.match(code, /BEFORE UPDATE ON performance_materials FOR EACH ROW EXECUTE FUNCTION set_updated_at\(\)/);
+    assert.doesNotMatch(code, /CREATE (OR REPLACE )?FUNCTION/i);
+  });
+
+  it('소프트 삭제라 런타임 계정에 DELETE 를 주지 않는다', () => {
+    assert.match(code, /GRANT SELECT, INSERT, UPDATE ON performance_materials TO sam_app;/);
+    assert.doesNotMatch(code, /^GRANT[^;]*DELETE[^;]*performance_materials/m);
+  });
+
+  it('flyway_schema_history 를 건드리지 않는다', () => {
+    assert.doesNotMatch(code, /flyway_schema_history/);
+  });
+});
