@@ -1,6 +1,6 @@
 # ERD — SAM 의정부
 
-> 최종 반영: **V1_0_21**(recruiting-switch 작품별 단원 모집 중 스위치 + 1회 백필, 미배포) · 이전 V1_0_20(team-materials 팀 자료실 작품별 드라이브 링크) · 이전 V1_0_19(U67 입금 기한 방식 HOURS·DAY_BEFORE) · 이전 V1_0_18(U51 캐스트 사진 보이는 비율·위치) · 이전 V1_0_17(U48 캐스트 사진·회차 팀 지정) · 이전 V1_0_16(임시 — U46 연습실 시간 막기) · 이전 V1_0_15(임시 — U45 팀 소속 배우·연습실 참석자) · 이전 V1_0_14(임시 — U43 입금 알림 기기 등록) · 이전 **V1_0_13** (2026-11-23 — v1.3.1: U41 V1_0_12 초대 유형별 가격 · SAM 관계자 확인 · R2 V1_0_13 입금 알림 자동 확인). 이전 V1_0_11 (2026-11-20 — v1.3.0: T-PR V1_0_8 팀 계정·연습실 예약 · T-SEAT V1_0_9 좌석 지정·초대자 구분 · R3 V1_0_10 배역·캐스팅·크레딧·연출진 연혁 · U39 V1_0_11 단원 공개 동의일. U41 은 다음 릴리스로 미룸). 이전: V1_0_7(v1.2.0). 정본은 `sql/` 의 Flyway 마이그레이션이고, 서버 `prisma/schema.prisma` 는 `prisma db pull` 파생물이다.
+> 최종 반영: **V1_0_22**(임시 — apk-push 관리자 앱 FCM 알림 기기, 미배포) · 이전 V1_0_21(recruiting-switch 작품별 단원 모집 중 스위치 + 1회 백필, 미배포) · 이전 V1_0_20(team-materials 팀 자료실 작품별 드라이브 링크) · 이전 V1_0_19(U67 입금 기한 방식 HOURS·DAY_BEFORE) · 이전 V1_0_18(U51 캐스트 사진 보이는 비율·위치) · 이전 V1_0_17(U48 캐스트 사진·회차 팀 지정) · 이전 V1_0_16(임시 — U46 연습실 시간 막기) · 이전 V1_0_15(임시 — U45 팀 소속 배우·연습실 참석자) · 이전 V1_0_14(임시 — U43 입금 알림 기기 등록) · 이전 **V1_0_13** (2026-11-23 — v1.3.1: U41 V1_0_12 초대 유형별 가격 · SAM 관계자 확인 · R2 V1_0_13 입금 알림 자동 확인). 이전 V1_0_11 (2026-11-20 — v1.3.0: T-PR V1_0_8 팀 계정·연습실 예약 · T-SEAT V1_0_9 좌석 지정·초대자 구분 · R3 V1_0_10 배역·캐스팅·크레딧·연출진 연혁 · U39 V1_0_11 단원 공개 동의일. U41 은 다음 릴리스로 미룸). 이전: V1_0_7(v1.2.0). 정본은 `sql/` 의 Flyway 마이그레이션이고, 서버 `prisma/schema.prisma` 는 `prisma db pull` 파생물이다.
 > 열거값은 VARCHAR + CHECK(UPPER_SNAKE), 시각은 TIMESTAMPTZ, 관리 콘텐츠는 소프트 삭제(`deleted_at`), id 는 UUID(서버가 v7 생성).
 
 ```mermaid
@@ -41,6 +41,7 @@ erDiagram
     applications ||--o{ application_performances : "관심·희망 작품(V1_0_6, CASCADE)"
     performances ||--o{ application_performances : "관심 대상(CASCADE)"
     admins ||--o{ push_subscriptions : "기기별 푸시 구독(V1_0_7, CASCADE)"
+    admins ||--o{ app_push_devices : "앱 FCM 알림 기기(V1_0_22, CASCADE)"
     reservations ||--o{ deposit_notifications : "입금 알림 판정(V1_0_13, CASCADE)"
     admins |o--o{ deposit_devices : "등록 관리자(V1_0_14, SET NULL)"
     deposit_devices |o--o{ deposit_notifications : "보낸 기기(V1_0_14, SET NULL)"
@@ -74,6 +75,7 @@ erDiagram
     deposit_notifications { uuid id PK; timestamptz received_at; varchar source; varchar app_package; varchar app_name; varchar title; varchar body_redacted "잔액 제거"; int parsed_amount; varchar status "AUTO_CONFIRMED|PARTIAL|NEEDS_REVIEW|UNMATCHED|MANUALLY_MATCHED|IGNORED|IGNORED_SOURCE"; varchar review_reason; uuid reservation_id FK; char content_hash; char dedupe_key UK; uuid resolved_admin_id FK; uuid device_id FK "V1_0_14, 비밀값 수신은 NULL" }
     deposit_devices { uuid id PK; varchar name "1~40"; char token_hash UK "sha256 hex — 평문 저장 안 함"; uuid created_by FK; timestamptz last_seen_at; timestamptz revoked_at "해제" }
     push_subscriptions { uuid id PK; uuid admin_id FK; varchar endpoint UK "https"; varchar p256dh; varchar auth; varchar user_agent "기기 이름"; timestamptz last_success_at }
+    app_push_devices { uuid id PK; uuid admin_id FK; varchar registration_id UK "FID 1~512 A-Za-z0-9_:-"; varchar device_name "기기 이름 ≤200"; varchar app_version "≤20"; timestamptz updated_at "마지막 등록"; timestamptz last_success_at }
     show_seat_layouts { uuid show_id PK; smallint row_count "1~40"; smallint col_count "1~60" }
     show_seats { uuid id PK; uuid show_id FK; smallint row_index "0~39"; smallint col_index "0~59"; varchar kind "SEAT|AISLE|VOID"; varchar row_label "SEAT 만"; smallint seat_number "SEAT 만" }
     reservation_seats { uuid reservation_id PK; uuid seat_id PK; uuid show_id FK; bool active "부분 UK(show_id, seat_id) WHERE active" }
@@ -122,6 +124,7 @@ erDiagram
 | V1_0_19(U67) | 입금 기한 방식: `booking_policies.deposit_deadline_mode`(NOT NULL 기본 HOURS — 기존 행 = 지금 동작, CHECK HOURS·DAY_BEFORE). DAY_BEFORE = 공연일 00:00 KST(전날 밤 12시)까지 입금 · 당일 온라인 예매 닫힘(서버 계산), deposit_deadline_hours 는 지우지 않고 쓰지 않음. 열만 추가(정책·GRANT 그대로) |
 | V1_0_20(임시, team-materials) | 팀 자료실: `performance_materials` 신규(공연 CASCADE · 종류 SCRIPT/SCORE/MR/AR/OTHER CHECK · 이름 btrim 1~100 CHECK · 주소 `https://` 만 2000자 이하 CHECK · sort_order · 소프트 삭제 `deleted_at`), 인덱스 `(performance_id, sort_order) WHERE deleted_at IS NULL`, `set_updated_at` 트리거, RLS·정책·GRANT(SELECT·INSERT·UPDATE — DELETE 없음), 끝 검사. 작품당 100개 상한·순서 재부여는 서버가 공연 행 잠금 안에서 처리 |
 | V1_0_21(recruiting-switch) | 작품별 단원 모집 중 스위치: `performances.member_recruiting`(NOT NULL 기본 false — 새 작품은 꺼짐). 적용 시점 1회 백필 = 노출·미삭제·ENDED 아님 + ACTIVE 반(마감 없음/오늘 KST 이후)인 작품만 true(적용 직후 신청 목록이 적용 전과 같음, true 만 켜므로 다시 실행해도 같음). 이후 서버 신청 목록·관심 작품 검증은 반 조건 대신 이 칸을 본다. 열만 추가(정책·GRANT 그대로) |
+| V1_0_22(임시, apk-push) | 관리자 앱 예매·신청 알림(FCM): `app_push_devices` 신규(관리자 × 앱 설치, `registration_id` = Firebase Installation ID 전역 유일 · 1~512 · 문자 집합 `^[A-Za-z0-9_:-]+$` CHECK(서버 DTO 정규식과 같음) · 같은 FID 재등록은 서버가 소유 이전 upsert · `updated_at` = 마지막 등록 시각(트리거 없음 — 서버가 씀) · 관리자 삭제 CASCADE), 인덱스 `(admin_id, created_at)`, RLS·정책·GRANT(SELECT·INSERT·UPDATE·DELETE), 끝 검사. 웹 푸시 표는 그대로(J-AP7) |
 | V1_0_17(U48) | 캐스트 사진·회차 팀 지정: `performance_group_photos`(공연당 0~4장 — sort_order 0~3 CHECK + (공연, 순서) UNIQUE DEFERRABLE), `team_accounts.team_photo_url`(NULL), `cast_role_photos`(role_id·actor_profile_id 조합 PK = role_casts 키, 배역·배우 프로필 CASCADE — role_casts 에는 FK 없음: 기본 캐스트 저장이 행을 다시 만든다), `shows.team_account_id`(NULL, SET NULL, 트리거 `shows_guard_team_account` 가 같은 공연·폐기 안 된 팀만 허용, `team_accounts_clear_show_team` 이 폐기 때 NULL), RLS·정책·GRANT, 함수 EXECUTE 회수, 끝 검사 |
 | V1_0_13(v1.3.1, R2) | 입금 알림 자동 확인(R2): `deposit_notifications` 신규(출처 앱 패키지·이름 · 허용 밖 앱 IGNORED_SOURCE · 잔액 지운 본문 · 해석 금액 · 판정 상태/이유 · 멱등 키 UNIQUE(내용 해시 + 분) · 예매 CASCADE · 관리자 처리), 원문 불변 트리거, RLS·정책·GRANT, 끝 검사 |
 | V1_0_11(v1.3.0, U39, 임시 V1_0_12) | 단원 홈페이지 공개 동의일: `members.public_consent_at DATE NULL`(기존 행 NULL). 권한·트리거 변경 없음 |
