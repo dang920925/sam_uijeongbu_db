@@ -13,6 +13,10 @@
 //       ③ V1_0_3 까지 + 운영 같은 기존 데이터(공연·반·회차) → V1_0_4 적용: 기존 회차 유지(price NULL·booking_enabled true),
 //          반 삭제 시 회차가 남음(class_id SET NULL), 런타임 계정의 입장 기록 UPDATE 거부
 //       ④ V1_0_3 까지 + 같은 공연·날짜·시각 회차 2개 → V1_0_4 가 한국어 오류로 실패하고 1.0.3 에 머문다(롤백)
+//       ⑤ V1_0_20 까지 + 공연 픽스처 8개(열린 반 마감 없음 · 마감 오늘 KST · 마감 어제 · INACTIVE 반만 · 반 없음 ·
+//          숨김 · ENDED · 삭제) → 옛 목록 규칙(ACTIVE 반) 집합 저장 → V1_0_21 적용: member_recruiting NOT NULL·기본 false,
+//          앞 둘만 true, 옛 규칙 집합 = 새 규칙(member_recruiting) 집합, 같은 SQL 파일을 다시 실행해도 결과 같음
+//          (recruiting-switch AC-1·AC-2)
 // 지키는 것: 원본 sam_uijeongbu 는 건드리지 않는다(DB 이름은 fixture_supa_ 만). anon · authenticated 는
 //           시작 때 없을 때만 만들고 끝에 지운다. 결과 표를 출력하고 하나라도 틀리면 exit 1.
 // ----------------------------------------------------------------------
@@ -32,6 +36,8 @@ const DB_EMPTY = `${DB_PREFIX}empty`;
 const DB_UPGRADE = `${DB_PREFIX}upgrade`;
 const DB_BOOKING = `${DB_PREFIX}booking`;
 const DB_DUPLICATE = `${DB_PREFIX}duplicate`;
+const DB_RECRUITING = `${DB_PREFIX}recruiting`;
+const FIXTURE_DBS = [DB_EMPTY, DB_UPGRADE, DB_BOOKING, DB_DUPLICATE, DB_RECRUITING];
 const SUPABASE_ROLES = ['anon', 'authenticated'];
 const RUNTIME_LOGIN = `${DB_PREFIX}api`;
 const SQL_DIR = join(DB_ROOT, 'sql');
@@ -277,6 +283,85 @@ function scenarioDuplicateShows() {
   record(s, 'shows.price 컬럼 없음(롤백)', '0', columns[0]);
 }
 
+// ⑤ 픽스처 — 제목 끝 번호로 구분한다. "오늘"은 KST 날짜(B-001), 마이그레이션 백필과 같은 식.
+//   1 열린 반(마감 없음) · 2 마감 = 오늘 · 3 마감 = 어제 · 4 INACTIVE 반만 · 5 반 없음 · 6 숨김 + 열린 반 · 7 ENDED + 열린 반 · 8 삭제 + 열린 반
+const KST_TODAY = `(now() AT TIME ZONE 'Asia/Seoul')::date`;
+const RECRUITING_EXPECTED = '1:t,2:t,3:f,4:f,5:f,6:f,7:f,8:f';
+const SEED_BEFORE_RECRUITING = `
+INSERT INTO performances (id, title, type, status, is_visible, deleted_at) VALUES
+    ('00000000-0000-7000-8000-0000000001a1', 'fixture-supa-mrs-1', 'MUSICAL', 'ONGOING', true, NULL),
+    ('00000000-0000-7000-8000-0000000001a2', 'fixture-supa-mrs-2', 'MUSICAL', 'ONGOING', true, NULL),
+    ('00000000-0000-7000-8000-0000000001a3', 'fixture-supa-mrs-3', 'MUSICAL', 'ONGOING', true, NULL),
+    ('00000000-0000-7000-8000-0000000001a4', 'fixture-supa-mrs-4', 'MUSICAL', 'ONGOING', true, NULL),
+    ('00000000-0000-7000-8000-0000000001a5', 'fixture-supa-mrs-5', 'MUSICAL', 'ONGOING', true, NULL),
+    ('00000000-0000-7000-8000-0000000001a6', 'fixture-supa-mrs-6', 'MUSICAL', 'ONGOING', false, NULL),
+    ('00000000-0000-7000-8000-0000000001a7', 'fixture-supa-mrs-7', 'MUSICAL', 'ENDED', true, NULL),
+    ('00000000-0000-7000-8000-0000000001a8', 'fixture-supa-mrs-8', 'MUSICAL', 'UPCOMING', true, now());
+INSERT INTO classes (id, performance_id, name, status, deadline) VALUES
+    ('00000000-0000-7000-8000-0000000001c1', '00000000-0000-7000-8000-0000000001a1', 'fixture-supa-mrs-반', 'ACTIVE', NULL),
+    ('00000000-0000-7000-8000-0000000001c2', '00000000-0000-7000-8000-0000000001a2', 'fixture-supa-mrs-반', 'ACTIVE', ${KST_TODAY}),
+    ('00000000-0000-7000-8000-0000000001c3', '00000000-0000-7000-8000-0000000001a3', 'fixture-supa-mrs-반', 'ACTIVE', ${KST_TODAY} - 1),
+    ('00000000-0000-7000-8000-0000000001c4', '00000000-0000-7000-8000-0000000001a4', 'fixture-supa-mrs-반', 'INACTIVE', NULL),
+    ('00000000-0000-7000-8000-0000000001c6', '00000000-0000-7000-8000-0000000001a6', 'fixture-supa-mrs-반', 'ACTIVE', NULL),
+    ('00000000-0000-7000-8000-0000000001c7', '00000000-0000-7000-8000-0000000001a7', 'fixture-supa-mrs-반', 'ACTIVE', NULL),
+    ('00000000-0000-7000-8000-0000000001c8', '00000000-0000-7000-8000-0000000001a8', 'fixture-supa-mrs-반', 'ACTIVE', NULL);`;
+const FIXTURE_NO = `substring(p.title from '[0-9]+$')`;
+const SELECTABLE = `p.is_visible AND p.deleted_at IS NULL AND p.status <> 'ENDED'`;
+// 옛 목록 규칙(서버 v1.3.27 ApplicationsRepository.findRecruitingPerformances 와 같은 조건)
+const OLD_RULE_SET_SQL = `SELECT coalesce(string_agg(${FIXTURE_NO}, ',' ORDER BY p.title), '') FROM performances p
+ WHERE ${SELECTABLE}
+   AND EXISTS (SELECT 1 FROM classes c WHERE c.performance_id = p.id AND c.status = 'ACTIVE'
+               AND (c.deadline IS NULL OR c.deadline >= ${KST_TODAY}));`;
+// 새 목록 규칙(recruiting-switch — 반 조건 대신 member_recruiting)
+const NEW_RULE_SET_SQL = `SELECT coalesce(string_agg(${FIXTURE_NO}, ',' ORDER BY p.title), '') FROM performances p
+ WHERE ${SELECTABLE} AND p.member_recruiting;`;
+const RECRUITING_MAP_SQL = `SELECT string_agg(${FIXTURE_NO} || ':' || CASE WHEN p.member_recruiting THEN 't' ELSE 'f' END, ',' ORDER BY p.title)
+  FROM performances p WHERE p.title LIKE 'fixture-supa-mrs-%';`;
+
+function scenarioMemberRecruiting() {
+  const s = '⑤ 기존 데이터 + V1_0_21';
+  console.log(`\n== ${s} (${DB_RECRUITING})`);
+  createSupabaseLikeDb(DB_RECRUITING);
+  const before = flyway(DB_RECRUITING, ['migrate', '-target=1.0.20']);
+  record(s, 'V1_0_20 까지 적용', '성공', before.ok ? '성공' : `실패 — ${firstErrorLine(before.out)}`);
+  if (!before.ok) return;
+  const columnBefore = rows(
+    psqlOrThrow(DB_RECRUITING, `SELECT count(*) FROM information_schema.columns WHERE table_name = 'performances' AND column_name = 'member_recruiting';`)
+  );
+  record(s, '적용 전 member_recruiting 열 없음', '0', columnBefore[0]);
+  psqlOrThrow(DB_RECRUITING, SEED_BEFORE_RECRUITING);
+  const oldSet = rows(psqlOrThrow(DB_RECRUITING, OLD_RULE_SET_SQL))[0] ?? '';
+  record(s, '적용 전 옛 규칙(ACTIVE 반) 집합', '1,2', oldSet);
+  const after = flyway(DB_RECRUITING, ['migrate']);
+  record(s, 'V1_0_21 적용', '성공', after.ok ? '성공' : `실패 — ${firstErrorLine(after.out)}`);
+  if (!after.ok) return;
+  const column = rows(
+    psqlOrThrow(
+      DB_RECRUITING,
+      `SELECT is_nullable || '|' || column_default FROM information_schema.columns WHERE table_name = 'performances' AND column_name = 'member_recruiting';`
+    )
+  );
+  record(s, 'member_recruiting NOT NULL·기본 false(is_nullable|default)', 'NO|false', column[0] ?? '없음');
+  const map = rows(psqlOrThrow(DB_RECRUITING, RECRUITING_MAP_SQL))[0] ?? '';
+  record(s, '백필 결과(1·2 만 true)', RECRUITING_EXPECTED, map);
+  const newSet = rows(psqlOrThrow(DB_RECRUITING, NEW_RULE_SET_SQL))[0] ?? '';
+  record(s, '적용 후 새 규칙 집합 = 적용 전 옛 규칙 집합', oldSet, newSet);
+  // Flyway 는 같은 버전을 다시 돌리지 않으므로 같은 SQL 파일을 psql 로 한 번 더 실행해 멱등을 본다
+  const rerun = psql(DB_RECRUITING, readFileSync(join(SQL_DIR, 'V1_0_21__performance_member_recruiting.sql'), 'utf8'));
+  record(s, 'V1_0_21 파일 재실행', '성공', rerun.ok ? '성공' : rerun.err.trim());
+  const mapAgain = rows(psqlOrThrow(DB_RECRUITING, RECRUITING_MAP_SQL))[0] ?? '';
+  record(s, '재실행 뒤 결과 같음', map, mapAgain);
+  const inserted = rows(
+    psqlOrThrow(
+      DB_RECRUITING,
+      `INSERT INTO performances (id, title, type, status) VALUES ('00000000-0000-7000-8000-0000000001a9', 'fixture-supa-mrs-new', 'PLAY', 'ONGOING')
+       RETURNING member_recruiting;`
+    )
+  );
+  record(s, '새 작품(열 생략) member_recruiting', 'f', inserted[0]);
+  record(s, 'check-security.sql 행 수', 0, rows(psqlOrThrow(DB_RECRUITING, CHECK_SQL)).length);
+}
+
 function roleExists(role) {
   return psqlOrThrow('postgres', `SELECT count(*) FROM pg_roles WHERE rolname = '${role}';`).trim() === '1';
 }
@@ -286,7 +371,7 @@ function main() {
   const startRoles = SUPABASE_ROLES.filter(roleExists);
   const createdRoles = [];
   try {
-    for (const db of [DB_EMPTY, DB_UPGRADE, DB_BOOKING, DB_DUPLICATE]) dropFixtureDb(db);
+    for (const db of FIXTURE_DBS) dropFixtureDb(db);
     for (const role of SUPABASE_ROLES.filter((r) => !startRoles.includes(r))) {
       psqlOrThrow('postgres', `CREATE ROLE ${role} NOLOGIN;`);
       createdRoles.push(role);
@@ -302,11 +387,12 @@ CREATE ROLE ${RUNTIME_LOGIN} LOGIN IN ROLE sam_app;`
     scenarioUpgrade();
     scenarioBookingUpgrade();
     scenarioDuplicateShows();
+    scenarioMemberRecruiting();
   } catch (error) {
     results.push({ scenario: '실행', item: '예외 없이 끝남', expected: '예', actual: String(error.message ?? error), pass: false });
     console.error(error);
   } finally {
-    for (const db of [DB_EMPTY, DB_UPGRADE, DB_BOOKING, DB_DUPLICATE]) dropFixtureDb(db);
+    for (const db of FIXTURE_DBS) dropFixtureDb(db);
     psql('postgres', `DROP ROLE IF EXISTS ${RUNTIME_LOGIN};`);
     for (const role of createdRoles) psql('postgres', `DROP ROLE IF EXISTS ${role};`);
     const left = rows(psqlOrThrow('postgres', `SELECT datname FROM pg_database WHERE datname LIKE '${DB_PREFIX}%';`));
